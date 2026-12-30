@@ -5,10 +5,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine
 import phone
+import manager
 
 SETTINGS = engine.APP / "settings.json"
 BG, PANEL, FG, ACCENT = "#121212", "#1e1e1e", "#ececec", "#c9a45c"
 ON, OFF = "☑", "☐"
+STEPS = ("1. On the phone, open Settings > About phone and tap \"Build number\" 7 times.\n"
+         "2. In Settings > Developer options, turn on \"USB debugging\".\n"
+         "3. Connect the phone to the computer with a USB cable.\n"
+         "4. Accept \"Allow USB debugging?\" on the phone screen.")
 
 class RoundButton(tk.Canvas):
     def __init__(self, parent, text, command, gold=False, state="normal"):
@@ -102,6 +107,8 @@ def dialog(root, title, message, yes="OK", no=None, extra=None):
     win.grab_set()
     win.focus_force()
     root.wait_window(win)
+    if isinstance(root, tk.Toplevel) and root.winfo_exists():
+        root.grab_set()
     return result[0]
 
 class App:
@@ -165,6 +172,7 @@ class App:
         self.go = button(bar, "Convert selected", self.convert, gold=True)
         self.stop = button(bar, "Cancel", self.cancel, state="disabled")
         self.lockable.append(button(bar, "Send to phone", self.send, "right"))
+        self.lockable.append(button(bar, "Phone mods", lambda: manager.open_manager(self, sys.modules[__name__]), "right"))
         button(bar, "Open converted folder", lambda: self.open(engine.OUTPUT), "right")
         self.progress = ttk.Progressbar(bar)
         self.progress.pack(side="left", fill="x", expand=True, padx=10)
@@ -308,6 +316,8 @@ class App:
             elif kind == "sent":
                 self.lock(False)
                 self.sent(*val)
+            elif kind == "call":
+                val()
             elif kind == "bar":
                 self.progress.configure(value=val)
             elif kind == "line" and val.startswith("@"):
@@ -370,11 +380,7 @@ class App:
                           "Restart the game if it was open.")
         if status in ("none", "unauthorized"):
             title = "Connect your phone" if status == "none" else "Allow this computer"
-            steps = ("1. On the phone, open Settings > About phone and tap \"Build number\" 7 times.\n"
-                     "2. In Settings > Developer options, turn on \"USB debugging\".\n"
-                     "3. Connect the phone to the computer with a USB cable.\n"
-                     "4. Accept \"Allow USB debugging?\" on the phone screen.")
-            if dialog(self.root, title, steps, "Try again", "Cancel"):
+            if dialog(self.root, title, STEPS, "Try again", "Cancel"):
                 self.send(self.sending)
             return
         dialog(self.root, "Could not send", {

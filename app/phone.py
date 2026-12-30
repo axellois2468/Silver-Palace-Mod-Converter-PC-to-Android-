@@ -47,14 +47,27 @@ def send(mods, progress):
         return "nogame", ""
     adb("shell", f"mkdir -p {shlex.quote(PAKS)}", serial=serial)
     total, done = sum(f.stat().st_size for f in files) or 1, 0
+    present = list_mods(serial)
+    home = {}                       # nombre del mod -> subcarpeta donde ya esta
+    for m in sorted(present, key=lambda m: m["enabled"]):
+        folder, _, stem = m["name"].rpartition("/")
+        home[stem.lower()] = folder
     for f in files:
-        remote = f"{PAKS}/{f.name}"
+        folder = home.get(f.stem.lower(), "")
+        remote = f"{PAKS}/{folder}/{f.name}" if folder else f"{PAKS}/{f.name}"
         r = adb("push", str(f), remote, serial=serial, timeout=3600)
         size = adb("shell", f"stat -c %s {shlex.quote(remote)}", serial=serial).stdout.strip()
         if r.returncode or size != str(f.stat().st_size):
             return "error", f"{f.name}: {(r.stderr or r.stdout).strip()[-200:] or 'size does not match'}"
         done += f.stat().st_size
+        # las copias viejas se borran solo cuando la nueva ya llego completa
+        old = [f"{PAKS if m['enabled'] else OFF}/{x}" for m in present for x in m["files"]
+               if x.rsplit("/", 1)[-1].lower() == f.name.lower()]
+        old = [x for x in old if x != remote]
+        if old:
+            adb("shell", "rm -f " + " ".join(q(x) for x in old), serial=serial)
         progress(done / total)
+    unlock(serial)
     return "ok", f"{len(files)} file(s)"
 
 def stop():
@@ -63,3 +76,51 @@ def stop():
             adb("kill-server", timeout=10)
         except (OSError, subprocess.SubprocessError):
             pass
+
+OFF = PAKS.rsplit("/", 1)[0] + "/ModsDisabled"      # outside Paks, so the game does not load it
+q = shlex.quote
+
+def is_mod(name):
+    """Only patch files (_P) that are not the game's own Android packages."""
+    stem, ext = os.path.splitext(name.rsplit("/", 1)[-1])
+    low = stem.lower()
+    return ext.lower() in EXT and low.endswith("_p") and "android" not in low and not low.startswith("global")
+
+def unlock(serial):
+    """Files copied with adb belong to adb: let other apps on the phone edit and delete them."""
+    for folder in (PAKS, OFF):
+        adb("shell", f"cd {q(folder)} 2>/dev/null && {{ chmod 777 . */ ; "
+            "chmod 666 *_[pP].* */*_[pP].* ; } 2>/dev/null", serial=serial)
+
+def list_mods(serial):
+    unlock(serial)                  # tambien repara lo enviado por versiones anteriores
+    mods = {}
+    for folder, enabled in ((PAKS, True), (OFF, False)):
+        out = adb("shell", f"cd {q(folder)} 2>/dev/null && stat -c '%s|%Y|%n' * */* 2>/dev/null", serial=serial).stdout
+        for line in out.splitlines():
+            parts = line.strip().split("|", 2)
+            if len(parts) == 3 and is_mod(parts[2]):
+                stem = os.path.splitext(parts[2])[0]
+                m = mods.setdefault((stem, enabled), {"name": stem, "enabled": enabled, "files": [], "size": 0, "time": 0})
+                m["files"].append(parts[2])
+                m["size"] += int(parts[0])
+                m["time"] = max(m["time"], int(parts[1]))
+    return sorted(mods.values(), key=lambda m: m["name"].lower())
+
+def change(mods, action, serial):
+    """action: enable, disable or delete."""
+    for m in mods:
+        src = PAKS if m["enabled"] else OFF
+        files = " ".join(q(f"{src}/{f}") for f in m["files"])
+        if action == "delete":
+            cmd = f"rm -f {files}"
+        elif (action == "enable") != m["enabled"]:
+            dest = PAKS if action == "enable" else OFF
+            sub = m["files"][0].rpartition("/")[0]
+            dest = f"{dest}/{sub}" if sub else dest
+            cmd = f"mkdir -p {q(dest)} && mv -f {files} {q(dest)}/"
+        else:
+            continue
+        r = adb("shell", cmd, serial=serial)
+        if r.returncode:
+            raise OSError((r.stderr or r.stdout).strip()[-200:] or f"could not {action} {m['name']}")
